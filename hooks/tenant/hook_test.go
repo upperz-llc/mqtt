@@ -10,11 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/upperz-llc/mqtt/v3/packets"
+
 	"github.com/alicebob/miniredis/v2"
-	mqtt "github.com/dgduncan/mqtt/v3"
-	"github.com/dgduncan/mqtt/v3/packets"
 	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/require"
+	mqtt "github.com/upperz-llc/mqtt/v3"
 )
 
 var scope = mqtt.NamespaceScope{ID: "team:/#1", Generation: 9}
