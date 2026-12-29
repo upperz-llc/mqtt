@@ -93,7 +93,9 @@ func run(ctx context.Context, cfg *config) error {
 	if err != nil {
 		return err
 	}
-	if policy != nil {
+	if cfg.control != nil {
+		defer cfg.control.stop()
+	} else if policy != nil {
 		if err := policy.workers.start(ctx, policy.opts.Ledger != nil); err != nil {
 			_ = server.Close()
 			return err
@@ -142,12 +144,17 @@ func run(ctx context.Context, cfg *config) error {
 
 	metrics := http.NewServeMux()
 	metrics.Handle("GET /metrics", node.MetricsHandler())
-	endpoints := []struct {
+	type endpoint struct {
 		name, addr string
 		handler    http.Handler
-	}{
+	}
+	endpoints := []endpoint{
 		{"admin", cfg.AdminAddr, adminHandler(server, node)},
 		{"metrics", cfg.MetricsAddr, metrics},
+	}
+	if cfg.control != nil {
+		cfg.control.node = node
+		endpoints = append(endpoints, endpoint{"controller", ":8444", cfg.control})
 	}
 	serveErr := make(chan error, len(endpoints))
 	for _, ep := range endpoints {
@@ -159,6 +166,11 @@ func run(ctx context.Context, cfg *config) error {
 			return fmt.Errorf("%s http: %w", ep.name, err)
 		}
 		srv := &http.Server{Handler: ep.handler, ReadHeaderTimeout: 10 * time.Second}
+		if ep.name == "controller" {
+			ln = tls.NewListener(ln, cfg.control.tls)
+			srv.ReadTimeout = 10 * time.Second
+			srv.WriteTimeout = 15 * time.Second
+		}
 		httpServers = append(httpServers, srv)
 		serving.Go(func() {
 			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {

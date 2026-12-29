@@ -17,6 +17,7 @@ type tenantWorkers struct {
 	hooks             []*tenant.Hook
 	interval, timeout time.Duration
 	monthlyBytes      *int64
+	budget            func(time.Time) *tenant.Allowance
 	logger            *slog.Logger
 
 	cancel context.CancelFunc
@@ -70,7 +71,11 @@ func (w *tenantWorkers) syncUsage(ctx context.Context, h *tenant.Hook) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	if w.monthlyBytes != nil {
+	if w.budget != nil {
+		if err := h.SetAllowance(*w.budget(time.Now())); err != nil {
+			return err
+		}
+	} else if w.monthlyBytes != nil {
 		// Reapplying the same period and revision is idempotent. A new UTC
 		// month stays held until its first successful ledger read.
 		if err := h.SetAllowance(*monthlyAllowance(time.Now(), *w.monthlyBytes)); err != nil {

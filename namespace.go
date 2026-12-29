@@ -73,16 +73,17 @@ func (s *Server) Namespaced() bool { return s.namespaces != nil }
 // Namespace is a host-owned handle to isolated in-memory MQTT state. Use the
 // pointer returned by RegisterNamespace. A closed handle cannot be reused.
 type Namespace struct {
-	id          string
-	generation  uint64
-	limits      NamespaceLimits
-	acl         atomic.Pointer[NamespaceACL]
-	hook        NamespaceHook
-	registry    *namespaceRegistry
-	view        *Server              // guarded by registry.mu, nil once draining
-	connections map[*Client]struct{} // guarded by registry.mu
-	users       sync.WaitGroup
-	drained     chan struct{}
+	id            string
+	generation    uint64
+	limits        NamespaceLimits
+	updatedLimits atomic.Pointer[NamespaceLimits]
+	acl           atomic.Pointer[NamespaceACL]
+	hook          NamespaceHook
+	registry      *namespaceRegistry
+	view          *Server              // guarded by registry.mu, nil once draining
+	connections   map[*Client]struct{} // guarded by registry.mu
+	users         sync.WaitGroup
+	drained       chan struct{}
 }
 
 // namespaceRegistry holds only lifecycle state. Packet routing never takes mu.
@@ -202,7 +203,27 @@ func (n *Namespace) Scope() NamespaceScope {
 }
 
 // Limits returns the configured cross-member session limits.
-func (n *Namespace) Limits() NamespaceLimits { return n.limits }
+func (n *Namespace) Limits() NamespaceLimits {
+	if next := n.updatedLimits.Load(); next != nil {
+		return *next
+	}
+	return n.limits
+}
+
+// UpdateLimits applies a committed change without replacing session ownership.
+// A storage mode change still needs a new registration and storage binding.
+func (n *Namespace) UpdateLimits(next NamespaceLimits) error {
+	prev := n.Limits()
+	if prev == next {
+		return nil
+	}
+	if !next.Storage.Valid() || next.Storage.RetainedLimited() != prev.Storage.RetainedLimited() ||
+		(next.Storage.MaxQueuedBytes == 0) != (prev.Storage.MaxQueuedBytes == 0) {
+		return ErrNamespaceStorage
+	}
+	n.updatedLimits.Store(&next)
+	return nil
+}
 
 func (s *Server) attachCoordinator(h Hook, config any) error {
 	r := s.namespaces

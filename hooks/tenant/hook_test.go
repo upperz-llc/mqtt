@@ -5,7 +5,6 @@ package tenant
 import (
 	"context"
 	"errors"
-	"github.com/dgduncan/mqtt/v3/packets"
 	"net"
 	"sync"
 	"testing"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	mqtt "github.com/dgduncan/mqtt/v3"
+	"github.com/dgduncan/mqtt/v3/packets"
 	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/require"
 )
@@ -56,6 +56,29 @@ func TestMeterBoundary(t *testing.T) {
 	again, d := h.TakeUsage()
 	require.Equal(t, total, again)
 	require.Empty(t, d)
+}
+
+func TestLiveRatesKeepSpentCredit(t *testing.T) {
+	now := time.Now()
+	h, err := New(mqtt.NamespaceScope{ID: "a", Generation: 1}, Options{Members: 3, MaxSubscriptions: 100, PublishRatePerSecond: 50, TenantPublishRatePerSecond: 6, Now: func() time.Time { return now }})
+	require.NoError(t, err)
+	require.True(t, h.AllowPublish("one"))
+	require.True(t, h.AllowPublish("one"))
+	require.False(t, h.AllowPublish("two"))
+	require.NoError(t, h.SetRates(3, 1, 3))
+	require.False(t, h.AllowPublish("two"))
+	require.False(t, h.AllowSubscription(3))
+	require.True(t, h.AllowSubscription(2))
+	now = now.Add(time.Second)
+	require.True(t, h.AllowPublish("two"))
+	require.False(t, h.AllowPublish("one"))
+
+	h, err = New(scope, Options{PublishRatePerSecond: 50, Now: func() time.Time { return now }})
+	require.NoError(t, err)
+	require.True(t, h.AllowPublish("one"))
+	require.NoError(t, h.SetRates(100, 1, 10))
+	require.True(t, h.AllowPublish("one"))
+	require.False(t, h.AllowPublish("one"))
 }
 
 func TestRates(t *testing.T) {

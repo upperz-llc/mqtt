@@ -21,6 +21,7 @@ const (
 	cmdRetire
 	cmdOffline
 	cmdRecover
+	cmdPolicy
 )
 
 type tenantStatus struct {
@@ -39,9 +40,10 @@ type tenantRecord struct {
 // registries. The state transition depends solely on the log entry, never on
 // local credential configuration, gossip membership or a local wall clock.
 type tenantFSM struct {
-	mu    sync.RWMutex
-	root  *Cluster
-	state map[string]*tenantRecord
+	mu     sync.RWMutex
+	root   *Cluster
+	policy PolicyStamp
+	state  map[string]*tenantRecord
 }
 
 func newTenantFSM(c *Cluster) *tenantFSM {
@@ -99,6 +101,16 @@ func (f *tenantFSM) Apply(l *raft.Log) any {
 	defer f.mu.Unlock()
 	t := f.state[scope.ID]
 	op, b := cmd[0], cmd[1:]
+	if op == cmdPolicy {
+		var p NamespacePolicy
+		if json.Unmarshal(b, &p) != nil || scope.ID != p.Cell || scope.Generation != uint64(p.Revision) {
+			return ErrMalformedFrame
+		}
+		return f.applyPolicy(p)
+	}
+	if f.policy.Revision != 0 && (op == cmdOpen || op == cmdSuspend || op == cmdResume || op == cmdRetire) {
+		return ErrNamespaceConflict
+	}
 	if op == cmdOpen {
 		clients, n := binary.Uvarint(b)
 		if n <= 0 {
@@ -225,6 +237,7 @@ type tenantSnapshotEntry struct {
 	Online   map[string]bool `json:"online,omitempty"`
 }
 type tenantSnapshot struct {
+	Policy  PolicyStamp           `json:"policy,omitzero"`
 	Version int                   `json:"namespace_version"`
 	Tenants []tenantSnapshotEntry `json:"tenants"`
 }
@@ -232,7 +245,7 @@ type tenantSnapshot struct {
 func (f *tenantFSM) Snapshot() (raft.FSMSnapshot, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	s := &tenantSnapshot{Version: 1, Tenants: make([]tenantSnapshotEntry, 0, len(f.state))}
+	s := &tenantSnapshot{Version: 1, Policy: f.policy, Tenants: make([]tenantSnapshotEntry, 0, len(f.state))}
 	for _, t := range f.state {
 		rs, err := t.registry.Snapshot()
 		if err != nil {
@@ -298,12 +311,15 @@ func (f *tenantFSM) Restore(rc io.ReadCloser) error {
 			}
 			t.online[id] = true
 		}
-		if t.Limits.MaxClients > 0 && uint64(len(t.online)) > t.Limits.MaxClients || t.Limits.MaxSessions > 0 && uint64(len(t.registry.owners)) > t.Limits.MaxSessions {
+		// After a managed quota reduction existing sessions are grandfathered.
+		// New claims remain blocked until the registry drops below the cap.
+		if s.Policy.Revision == 0 && (t.Limits.MaxClients > 0 && uint64(len(t.online)) > t.Limits.MaxClients || t.Limits.MaxSessions > 0 && uint64(len(t.registry.owners)) > t.Limits.MaxSessions) {
 			return ErrMalformedFrame
 		}
 		state[e.Scope.ID] = t
 	}
 	f.mu.Lock()
+	f.policy = s.Policy
 	f.state = state
 	f.mu.Unlock()
 	if f.root != nil {

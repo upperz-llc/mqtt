@@ -23,6 +23,8 @@ import (
 // as the environment variable named in its usage, so that one image runs anywhere.
 type config struct {
 	NamespaceFile    string
+	ControlDir       string
+	control          *controlServer
 	PeerTLSDir       string
 	DataDir          string
 	ValkeyURL        string
@@ -105,6 +107,7 @@ func parseConfig(args []string, getenv func(string) string) (*config, error) {
 	fs.DurationVar(&c.LeaseTimeout, "lease", env.duration("MQTT_LEASE_TIMEOUT", 0), "registry lease timeout (default 10s) [MQTT_LEASE_TIMEOUT]")
 	fs.DurationVar(&c.ClaimTimeout, "claim", env.duration("MQTT_CLAIM_TIMEOUT", 0), "session claim timeout (default 5s) [MQTT_CLAIM_TIMEOUT]")
 
+	c.ControlDir = getenv("MQTT_CONTROL_DIR")
 	fs.StringVar(&c.NamespaceFile, "namespace-file", env.str("MQTT_NAMESPACE_FILE", ""), "tenant credentials, generations and ACLs in JSON")
 	fs.StringVar(&c.PeerTLSDir, "peer-tls-dir", env.str("MQTT_PEER_TLS_DIR", ""), "directory containing ca.crt, tls.crt and tls.key for cluster mutual TLS")
 	fs.StringVar(&c.DataDir, "data-dir", env.str("MQTT_DATA_DIR", ""), "private durable Raft directory for this voter")
@@ -164,6 +167,8 @@ func (c *config) validate() error {
 	switch {
 	case c.NodeName == "":
 		return errors.New("a node name (MQTT_NODE_NAME) is required")
+	case c.ControlDir != "" && (c.NamespaceFile == "" || c.TenantPolicyFile == "" || c.TenantMembers != 3 || c.ValkeyURL == ""):
+		return errors.New("managed namespaces require a dedicated namespace Secret, three policy slots and Valkey")
 	case c.NamespaceFile != "" && (c.AuthFile != "" || c.AllowAll):
 		return errors.New("namespace credentials cannot be combined with legacy authentication")
 	case c.NamespaceFile != "" && (c.PeerTLSDir == "" || len(c.GossipKey) == 0):

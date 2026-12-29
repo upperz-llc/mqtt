@@ -133,11 +133,7 @@ func New(scope mqtt.NamespaceScope, opts Options) (*Hook, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	rate := opts.TenantPublishRatePerSecond / opts.Members
-	if opts.MemberIndex < opts.TenantPublishRatePerSecond%opts.Members {
-		rate++
-	}
-	h := &Hook{scope: scope, opts: opts, memberRate: rate, run: xid.New().String(), wake: make(chan struct{}, 1),
+	h := &Hook{scope: scope, opts: opts, memberRate: opts.memberRate(), run: xid.New().String(), wake: make(chan struct{}, 1),
 		clients: make(map[string]bucket), periods: make(map[time.Time]*period), deltas: make(map[time.Time]Counters)}
 	if opts.Storage != nil {
 		if !opts.Storage.Valid() {
@@ -247,7 +243,39 @@ func (h *Hook) Held() bool {
 	return h.held(h.opts.Now())
 }
 
+func (opts *Options) memberRate() int {
+	rate := opts.TenantPublishRatePerSecond / opts.Members
+	if opts.MemberIndex < opts.TenantPublishRatePerSecond%opts.Members {
+		rate++
+	}
+	return rate
+}
+
+// SetRates changes policy in place. Existing buckets keep their spent
+// credit, so neither a controller replay nor an ACL change reloads a burst.
+func (h *Hook) SetRates(subscriptions, client, group int) error {
+	if subscriptions < 1 || client < 1 || group < 1 {
+		return ErrInvalidOptions
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if client < h.opts.PublishRatePerSecond {
+		for id, b := range h.clients {
+			b.tokens = min(b.tokens, float64(client))
+			h.clients[id] = b
+		}
+	}
+	h.opts.MaxSubscriptions = subscriptions
+	h.opts.PublishRatePerSecond = client
+	h.opts.TenantPublishRatePerSecond = group
+	h.memberRate = h.opts.memberRate()
+	h.group.tokens = min(h.group.tokens, float64(h.memberRate))
+	return nil
+}
+
 func (h *Hook) AllowSubscription(held int) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	return h.opts.MaxSubscriptions == 0 || held < h.opts.MaxSubscriptions
 }
 

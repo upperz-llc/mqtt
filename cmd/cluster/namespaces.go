@@ -117,6 +117,23 @@ func configuredServer(cfg *config, logger *slog.Logger, policy *tenantPolicy) (*
 	if err := readConfigFile(cfg.NamespaceFile, &doc); err != nil {
 		return nil, err
 	}
+	if cfg.ControlDir != "" {
+		if len(doc.Tenants) != 0 {
+			return nil, errors.New("static tenants cannot be mixed with managed namespaces")
+		}
+		control, err := newControlServer(cfg.ControlDir)
+		if err != nil {
+			return nil, err
+		}
+		if policy == nil || policy.opts.Ledger == nil || policy.opts.Guardrails == nil || policy.opts.Guardrails.Mode != tenant.Enforce || len(policy.opts.Guardrails.Cooldowns) == 0 {
+			return nil, errors.New("managed namespaces require metering and enforced shared cooldowns")
+		}
+		control.policy = policy
+		options.Capabilities = policy.Limits.capabilities()
+		cfg.control = control
+		options.AuthenticateNamespace = control.authenticate
+		return mqtt.New(options), nil
+	}
 	if len(doc.Tenants) == 0 {
 		return nil, errors.New("expected one nonempty tenant configuration")
 	}

@@ -89,8 +89,11 @@ Supply the storage settings through `Options.Storage` or directly through
 `mqtt.NamespaceLimits.Storage`. Conflicting values fail registration.
 The coordinator needs a shared state store even if a usage ledger is
 already configured. Raft records the limits at registration. Configure
-all members identically before activating a new namespace. There is no
-live quota change or import of older generations.
+all members identically before activating a new namespace. In managed
+mode, the cluster commits new limits for the same generation through Raft.
+The host then calls `Namespace.UpdateLimits` and `Hook.SetRates` in place.
+Changing whether retained or queued storage is limited needs a fresh
+registration. A new generation starts with its own storage and ledger.
 
 The broker checks the budget and writes the record in one atomic Valkey
 operation. This works independently of the monthly usage sync interval
