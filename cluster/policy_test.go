@@ -8,8 +8,8 @@ import (
 	"io"
 	"testing"
 
-	mqtt "github.com/dgduncan/mqtt/v3"
 	"github.com/hashicorp/raft"
+	mqtt "github.com/upperz-llc/mqtt/v3"
 )
 
 func TestPolicyFencesSurviveSnapshot(t *testing.T) {

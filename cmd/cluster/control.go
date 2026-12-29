@@ -18,9 +18,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	mqtt "github.com/dgduncan/mqtt/v3"
-	"github.com/dgduncan/mqtt/v3/cluster"
-	"github.com/dgduncan/mqtt/v3/packets"
+	mqtt "github.com/upperz-llc/mqtt/v3"
+	"github.com/upperz-llc/mqtt/v3/cluster"
+	"github.com/upperz-llc/mqtt/v3/packets"
 )
 
 // The controller sends a complete revision to each voter over mutual TLS.

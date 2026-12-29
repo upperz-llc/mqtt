@@ -7,9 +7,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	mqtt "github.com/dgduncan/mqtt/v3"
-	"github.com/dgduncan/mqtt/v3/cluster"
-	"github.com/dgduncan/mqtt/v3/hooks/tenant"
+	mqtt "github.com/upperz-llc/mqtt/v3"
+	"github.com/upperz-llc/mqtt/v3/cluster"
+	"github.com/upperz-llc/mqtt/v3/hooks/tenant"
 )
 
 // A meter lives for the full namespace generation. Replacing it on every

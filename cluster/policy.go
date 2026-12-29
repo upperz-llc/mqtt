@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	mqtt "github.com/dgduncan/mqtt/v3"
 	"github.com/hashicorp/raft"
+	mqtt "github.com/upperz-llc/mqtt/v3"
 )
 
 // PolicyStamp binds local credentials and authorization to a committed revision.
