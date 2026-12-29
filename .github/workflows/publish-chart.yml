@@ -21,7 +21,7 @@ jobs:
       packages: write
     steps:
       - name: Check out the release tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.release.tag_name }}
       - name: Chart version
@@ -39,7 +39,7 @@ jobs:
             version="${base}-sha${GITHUB_SHA::7}"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
       - name: Install kubeconform
         run: |
           curl -fsSL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz | tar xz -C /usr/local/bin kubeconform
