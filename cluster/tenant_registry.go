@@ -10,8 +10,8 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	mqtt "github.com/upperz-llc/mqtt/v3"
 	"github.com/hashicorp/raft"
+	mqtt "github.com/upperz-llc/mqtt/v3"
 )
 
 const (
@@ -32,22 +32,27 @@ type tenantStatus struct {
 }
 type tenantRecord struct {
 	tenantStatus
-	registry *registry
-	online   map[string]bool
+	// A proof for using an older local view during a policy change. Keep it
+	// out of v1 snapshots so older voters can still restore them.
+	tenantDigest    [32]byte
+	minViewRevision int64
+	registry        *registry
+	online          map[string]bool
 }
 
 // tenantFSM multiplexes one replicated log over independently scoped
 // registries. The state transition depends solely on the log entry, never on
 // local credential configuration, gossip membership or a local wall clock.
 type tenantFSM struct {
-	mu     sync.RWMutex
-	root   *Cluster
-	policy PolicyStamp
-	state  map[string]*tenantRecord
+	mu            sync.RWMutex
+	root          *Cluster
+	policy        PolicyStamp
+	policyChanged chan struct{}
+	state         map[string]*tenantRecord
 }
 
 func newTenantFSM(c *Cluster) *tenantFSM {
-	return &tenantFSM{root: c, state: make(map[string]*tenantRecord)}
+	return &tenantFSM{root: c, state: make(map[string]*tenantRecord), policyChanged: make(chan struct{})}
 }
 
 func (f *tenantFSM) record(status tenantStatus) *tenantRecord {
@@ -319,8 +324,8 @@ func (f *tenantFSM) Restore(rc io.ReadCloser) error {
 		state[e.Scope.ID] = t
 	}
 	f.mu.Lock()
-	f.policy = s.Policy
 	f.state = state
+	f.setPolicy(s.Policy)
 	f.mu.Unlock()
 	if f.root != nil {
 		for _, v := range f.root.partitions() {

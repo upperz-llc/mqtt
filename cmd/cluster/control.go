@@ -64,6 +64,14 @@ func (v *accessView) valid(name string) bool {
 	return ok && (k.ExpiresAt.IsZero() || time.Now().Before(k.ExpiresAt))
 }
 
+func (v *accessView) active(node *cluster.Cluster, name string) bool {
+	if v == nil || !v.valid(name) {
+		return false
+	}
+	u := v.users[name]
+	return u.ns != nil && node.PolicyMatches(v.stamp, u.ns.Scope(), u.tenantDigest)
+}
+
 type controlServer struct {
 	cell    string
 	pepper  []byte
@@ -98,7 +106,7 @@ func newControlServer(dir string) (*controlServer, error) {
 func (m *controlServer) authenticate(cl *mqtt.Client, pk packets.Packet) (mqtt.NamespaceIdentity, error) {
 	v := m.view.Load()
 	name := string(pk.Connect.Username)
-	if v != nil && v.valid(name) && v.stamp == m.node.CurrentPolicy() {
+	if v.active(m.node, name) {
 		u := v.users[name]
 		mac := hmac.New(sha256.New, m.pepper)
 		mac.Write(pk.Connect.Password)
@@ -111,7 +119,7 @@ func (m *controlServer) authenticate(cl *mqtt.Client, pk packets.Packet) (mqtt.N
 
 func (m *controlServer) authorize(id mqtt.NamespaceIdentity, clientID, topic string, write bool) bool {
 	v := m.view.Load()
-	return v != nil && v.valid(id.Principal) && v.stamp == m.node.CurrentPolicy() && v.users.authorize(id, clientID, topic, write)
+	return v.active(m.node, id.Principal) && v.users.authorize(id, clientID, topic, write)
 }
 
 func (doc controlPolicy) compile(digest [32]byte) (*cluster.NamespacePolicy, *accessView, error) {
@@ -126,6 +134,13 @@ func (doc controlPolicy) compile(digest [32]byte) (*cluster.NamespacePolicy, *ac
 			return nil, nil, invalid
 		}
 		seen[t.ID] = true
+		// Include credentials, ACLs and limits, excluding cell-wide revision
+		// and inventory order. Only the digest goes into the Raft command.
+		body, err := json.Marshal(t)
+		if err != nil {
+			return nil, nil, invalid
+		}
+		e.TenantDigest = sha256.Sum256(body)
 		p.Entries = append(p.Entries, e)
 		if t.Deleted {
 			if t.Suspended || len(t.Credentials)+len(t.ACLs) != 0 {
@@ -144,7 +159,7 @@ func (doc controlPolicy) compile(digest [32]byte) (*cluster.NamespacePolicy, *ac
 			if k.Username == "" || len(k.PasswordHMAC) != sha256.Size || v.users[k.Username] != nil {
 				return nil, nil, invalid
 			}
-			u := &tenantUser{Username: k.Username}
+			u := &tenantUser{Username: k.Username, tenantDigest: e.TenantDigest}
 			if k.ClientID != "*" {
 				u.ClientID = k.ClientID
 			}

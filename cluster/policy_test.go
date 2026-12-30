@@ -9,8 +9,95 @@ import (
 	"testing"
 
 	"github.com/hashicorp/raft"
+	"github.com/stretchr/testify/require"
 	mqtt "github.com/upperz-llc/mqtt/v3"
 )
+
+func TestPolicyMatchesAcrossRevisions(t *testing.T) {
+	f := newTenantFSM(nil)
+	c := &Cluster{clusterCore: &clusterCore{tenants: f}}
+	a := PolicyEntry{Scope: alpha, TenantDigest: [32]byte{1}}
+	b := PolicyEntry{Scope: beta, TenantDigest: [32]byte{2}}
+	p := NamespacePolicy{PolicyStamp: PolicyStamp{Cell: "cell", Revision: 1, Digest: [32]byte{1}}}
+	commit := func() {
+		t.Helper()
+		p.Entries = []PolicyEntry{a, b}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		require.Equal(t, true, f.applyPolicy(p))
+	}
+	commit()
+	old, changed := f.watchPolicy()
+	commit()
+	select {
+	case <-changed:
+		t.Fatal("replay signalled a policy change")
+	default:
+	}
+	p.Revision++
+	p.Digest[0]++
+	b.TenantDigest[0]++
+	commit()
+	select {
+	case <-changed:
+	default:
+		t.Fatal("missed policy change")
+	}
+	require.True(t, c.PolicyMatches(old, alpha, a.TenantDigest))
+	require.False(t, c.PolicyMatches(old, beta, [32]byte{2}))
+	require.False(t, c.PolicyMatches(old, alpha, [32]byte{}))
+	for _, stamp := range []PolicyStamp{
+		{Cell: "other", Revision: 1, Digest: old.Digest},
+		{Cell: old.Cell, Revision: p.Revision, Digest: old.Digest},
+		{Cell: old.Cell, Revision: p.Revision + 1, Digest: old.Digest},
+	} {
+		require.False(t, c.PolicyMatches(stamp, alpha, a.TenantDigest))
+	}
+
+	// An install might update limits before failing to publish its view.
+	// Returning to the same digest does not make the original view safe.
+	p.Revision++
+	b.TenantDigest[0]--
+	commit()
+	require.False(t, c.PolicyMatches(old, beta, b.TenantDigest))
+	require.True(t, c.PolicyMatches(old, alpha, a.TenantDigest))
+
+	// A v1 snapshot carries only the whole-cell stamp. Never inherit a
+	// pre-restore fingerprint, even when restoring into an existing FSM.
+	_, changed = f.watchPolicy()
+	snapshot, err := f.Snapshot()
+	require.NoError(t, err)
+	raw, err := json.Marshal(snapshot)
+	require.NoError(t, err)
+	require.NoError(t, f.Restore(io.NopCloser(bytes.NewReader(raw))))
+	select {
+	case <-changed:
+	default:
+		t.Fatal("restore did not notify waiters")
+	}
+	require.True(t, c.PolicyMatches(p.PolicyStamp, alpha, a.TenantDigest))
+	require.False(t, c.PolicyMatches(old, alpha, a.TenantDigest))
+
+	restored := p.PolicyStamp
+	p.Revision++
+	commit()
+	require.True(t, c.PolicyMatches(restored, alpha, a.TenantDigest))
+	p.Revision++
+	a.Suspended = true
+	commit()
+	require.False(t, c.PolicyMatches(restored, alpha, a.TenantDigest))
+	p.Revision++
+	a.Suspended, a.Deleted = false, true
+	commit()
+	require.False(t, c.PolicyMatches(p.PolicyStamp, alpha, a.TenantDigest))
+	retired := p.PolicyStamp
+	p.Revision++
+	a.Deleted = false
+	a.Scope.Generation++
+	commit()
+	require.False(t, c.PolicyMatches(retired, alpha, a.TenantDigest))
+	require.True(t, c.PolicyMatches(p.PolicyStamp, a.Scope, a.TenantDigest))
+}
 
 func TestPolicyFencesSurviveSnapshot(t *testing.T) {
 	f := newTenantFSM(nil)

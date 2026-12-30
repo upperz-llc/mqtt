@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"sync/atomic"
-	"time"
 
 	"github.com/hashicorp/raft"
 	mqtt "github.com/upperz-llc/mqtt/v3"
@@ -24,6 +23,7 @@ type PolicyEntry struct {
 	Scope              mqtt.NamespaceScope
 	Limits             mqtt.NamespaceLimits
 	Suspended, Deleted bool
+	TenantDigest       [32]byte
 }
 
 type NamespacePolicy struct {
@@ -68,22 +68,62 @@ func (f *tenantFSM) applyPolicy(p NamespacePolicy) any {
 		}
 	}
 	for _, e := range p.Entries {
-		s := tenantStatus(e)
-		if t := f.state[s.Scope.ID]; t != nil && t.Scope == s.Scope && !s.Deleted {
-			t.Suspended = s.Suspended
-			t.Limits = s.Limits
-		} else {
-			f.state[s.Scope.ID] = f.record(s)
+		s := tenantStatus{Scope: e.Scope, Limits: e.Limits, Suspended: e.Suspended, Deleted: e.Deleted}
+		t := f.state[s.Scope.ID]
+		if t == nil || t.Scope != s.Scope || s.Deleted {
+			t = f.record(s)
+			f.state[s.Scope.ID] = t
+		}
+		t.tenantStatus = s
+		if t.tenantDigest != e.TenantDigest {
+			// Compare against the immediately preceding view even if its
+			// digest was absent (legacy leader or snapshot). Never skip an
+			// intervening change: a failed install may have updated limits
+			// before publishing its view, even if the policy later reverts.
+			t.minViewRevision = f.policy.Revision
+			t.tenantDigest = e.TenantDigest
 		}
 	}
-	f.policy = p.PolicyStamp
+	f.setPolicy(p.PolicyStamp)
 	return true
 }
 
+// Called under the FSM write lock after applying an inventory or snapshot.
+func (f *tenantFSM) setPolicy(stamp PolicyStamp) {
+	f.policy = stamp
+	close(f.policyChanged)
+	f.policyChanged = make(chan struct{})
+}
+
+func (f *tenantFSM) watchPolicy() (PolicyStamp, <-chan struct{}) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.policy, f.policyChanged
+}
+
 func (c *Cluster) CurrentPolicy() PolicyStamp {
-	c.tenants.mu.RLock()
-	defer c.tenants.mu.RUnlock()
-	return c.tenants.policy
+	stamp, _ := c.tenants.watchPolicy()
+	return stamp
+}
+
+// PolicyMatches allows an older local view only for an unchanged, active
+// tenant. Read both fences under one lock so a concurrent revocation cannot
+// mix revisions. Legacy commands and restored snapshots lack tenant digests
+// and require an exact cell stamp until the next policy commit.
+func (c *Cluster) PolicyMatches(view PolicyStamp, scope mqtt.NamespaceScope, digest [32]byte) bool {
+	f := c.tenants
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if view.Revision < 1 || view.Cell != f.policy.Cell {
+		return false
+	}
+	t := f.state[scope.ID]
+	if t == nil || t.Scope != scope || t.Suspended || t.Deleted {
+		return false
+	}
+	return view == f.policy ||
+		view.Revision >= t.minViewRevision && view.Revision < f.policy.Revision &&
+			digest != [32]byte{} && digest == t.tenantDigest
 }
 
 // ApplyPolicy is called concurrently on all voters. Only the leader proposes
@@ -95,10 +135,8 @@ func (c *Cluster) ApplyPolicy(ctx context.Context, p NamespacePolicy) error {
 	if err := c.checkRegistryReady(ctx); err != nil {
 		return err
 	}
-	ticker := time.NewTicker(25 * time.Millisecond)
-	defer ticker.Stop()
 	for {
-		current := c.CurrentPolicy()
+		current, changed := c.tenants.watchPolicy()
 		if current == p.PolicyStamp && current.Revision > 0 {
 			return nil
 		}
@@ -126,7 +164,10 @@ func (c *Cluster) ApplyPolicy(ctx context.Context, p NamespacePolicy) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-ticker.C:
+		case <-changed:
+		case <-c.raft.LeaderCh():
+		case <-c.done:
+			return ErrNamespaceUnavailable
 		}
 	}
 }

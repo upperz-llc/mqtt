@@ -15,11 +15,11 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/go-redis/redis/v8"
 	mqtt "github.com/upperz-llc/mqtt/v3"
 	"github.com/upperz-llc/mqtt/v3/cluster"
 	"github.com/upperz-llc/mqtt/v3/hooks/tenant"
 	"github.com/upperz-llc/mqtt/v3/packets"
-	"github.com/go-redis/redis/v8"
 )
 
 type tenantConfig struct {
@@ -29,12 +29,13 @@ type tenantConfig struct {
 }
 
 type tenantUser struct {
-	Username string   `json:"username"`
-	Password string   `json:"password"`
-	ClientID string   `json:"client_id,omitempty"`
-	Read     []string `json:"read"`
-	Write    []string `json:"write"`
-	ns       *mqtt.Namespace
+	Username     string   `json:"username"`
+	Password     string   `json:"password"`
+	ClientID     string   `json:"client_id,omitempty"`
+	Read         []string `json:"read"`
+	Write        []string `json:"write"`
+	ns           *mqtt.Namespace
+	tenantDigest [32]byte // managed policy only
 }
 
 type tenantCredentials map[string]*tenantUser
