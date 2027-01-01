@@ -6,6 +6,9 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +21,7 @@ import (
 func managedTestPolicy(t *testing.T) controlPolicy {
 	t.Helper()
 	var p controlPolicy
-	raw := []byte(`{"Cell":"cel_a","Region":"us-east","Revision":5,"Tenants":[{"ID":"org_a","ClusterID":"clu_a","Generation":4,"MaxSubscriptions":100,"PublishRatePerSecond":50,"TenantPublishRatePerSecond":500,"CarryMonth":"2026-12","MonthlyBytesOut":1000000000,"MaxClients":100,"MaxSessions":200,"MaxRetainedMessages":1000,"MaxRetainedBytes":10485760,"MaxQueuedBytes":16777216,"ACLs":[{"Username":"alice","Action":"sub","TopicFilter":"demo/+"},{"Username":"","Action":"pub","TopicFilter":"out/#"}]}]}`)
+	raw := []byte(`{"Region":"us-east","Revision":5,"Tenants":[{"ID":"org_a","ClusterID":"clu_a","Generation":4,"MaxSubscriptions":100,"PublishRatePerSecond":50,"TenantPublishRatePerSecond":500,"CarryMonth":"2026-12","MonthlyBytesOut":1000000000,"MaxClients":100,"MaxSessions":200,"MaxRetainedMessages":1000,"MaxRetainedBytes":10485760,"MaxQueuedBytes":16777216,"ACLs":[{"Username":"alice","Action":"sub","TopicFilter":"demo/+"},{"Username":"","Action":"pub","TopicFilter":"out/#"}]}]}`)
 	if err := json.Unmarshal(raw, &p); err != nil {
 		t.Fatal(err)
 	}
@@ -27,6 +30,42 @@ func managedTestPolicy(t *testing.T) controlPolicy {
 	a := &p.Tenants[0]
 	a.Credentials = []verifier{{Username: "alice", ClientID: "pinned", PasswordHMAC: mac.Sum(nil)}, {Username: "bob", ClientID: "*", PasswordHMAC: mac.Sum(nil), ExpiresAt: time.Now().Add(-time.Minute)}}
 	return p
+}
+
+func TestManagedPolicyRejectsCell(t *testing.T) {
+	d := json.NewDecoder(strings.NewReader(`{"Cell":"cel_a","Region":"us-east","Revision":5,"Tenants":[]}`))
+	d.DisallowUnknownFields()
+	require.Error(t, d.Decode(new(controlPolicy)), "removed deployment identity must be rejected")
+
+	var doc controlPolicy
+	d = json.NewDecoder(strings.NewReader(`{"Region":"us-east","Revision":5,"Tenants":[]}`))
+	d.DisallowUnknownFields()
+	require.NoError(t, d.Decode(&doc))
+	require.Equal(t, "us-east", doc.Region)
+	require.EqualValues(t, 5, doc.Revision)
+}
+
+func TestManagedReceiptHasNoCell(t *testing.T) {
+	raw, err := json.Marshal(controlReceipt{Name: "broker-0", Revision: 5, Metered: true})
+	require.NoError(t, err)
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	for _, key := range []string{"Name", "Revision", "Metered", "Usage"} {
+		require.Contains(t, fields, key)
+	}
+	require.NotContains(t, fields, "Cell")
+}
+
+func TestControlServerDoesNotReadCellFile(t *testing.T) {
+	dir := t.TempDir()
+	writeCert(t, filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"), "relay-controller")
+	ca, err := os.ReadFile(filepath.Join(dir, "tls.crt"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ca.crt"), ca, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pepper"), []byte("test pepper"), 0o600))
+	m, err := newControlServer(dir)
+	require.NoError(t, err)
+	require.Equal(t, []byte("test pepper"), m.pepper)
 }
 
 func TestManagedAccessView(t *testing.T) {

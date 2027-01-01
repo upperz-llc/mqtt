@@ -26,9 +26,17 @@ import (
 // The controller sends a complete revision to each voter over mutual TLS.
 // Credentials only live in an immutable local view bound to that revision.
 type controlPolicy struct {
-	Cell, Region string
-	Revision     int64
-	Tenants      []controlTenant
+	Region   string
+	Revision int64
+	Tenants  []controlTenant
+}
+
+// The controller receives one receipt per voter over mutual TLS.
+type controlReceipt struct {
+	Name     string
+	Revision int64
+	Metered  bool
+	Usage    []usageReport
 }
 
 type controlTenant struct {
@@ -73,7 +81,6 @@ func (v *accessView) active(node *cluster.Cluster, name string) bool {
 }
 
 type controlServer struct {
-	cell    string
 	pepper  []byte
 	tls     *tls.Config
 	node    *cluster.Cluster
@@ -92,15 +99,11 @@ func newControlServer(dir string) (*controlServer, error) {
 	tc.VerifyConnection = func(s tls.ConnectionState) error {
 		return s.PeerCertificates[0].VerifyHostname("relay-controller")
 	}
-	cell, err := os.ReadFile(filepath.Join(dir, "cell"))
-	if err != nil || len(cell) == 0 {
-		return nil, errors.New("missing managed cell identity")
-	}
 	pepper, err := os.ReadFile(filepath.Join(dir, "pepper"))
 	if err != nil || len(pepper) == 0 {
 		return nil, errors.New("missing regional verifier key")
 	}
-	return &controlServer{tls: tc, cell: string(cell), pepper: pepper, handles: make(map[mqtt.NamespaceScope]*managedTenant)}, nil
+	return &controlServer{tls: tc, pepper: pepper, handles: make(map[mqtt.NamespaceScope]*managedTenant)}, nil
 }
 
 func (m *controlServer) authenticate(cl *mqtt.Client, pk packets.Packet) (mqtt.NamespaceIdentity, error) {
@@ -123,7 +126,7 @@ func (m *controlServer) authorize(id mqtt.NamespaceIdentity, clientID, topic str
 }
 
 func (doc controlPolicy) compile(digest [32]byte) (*cluster.NamespacePolicy, *accessView, error) {
-	p := &cluster.NamespacePolicy{PolicyStamp: cluster.PolicyStamp{Cell: doc.Cell, Revision: doc.Revision, Digest: digest}}
+	p := &cluster.NamespacePolicy{PolicyStamp: cluster.PolicyStamp{Revision: doc.Revision, Digest: digest}}
 	v := &accessView{stamp: p.PolicyStamp, users: make(tenantCredentials), keys: make(map[string]verifier)}
 	invalid := errors.New("invalid tenant policy")
 	seen := map[string]bool{}
@@ -134,7 +137,7 @@ func (doc controlPolicy) compile(digest [32]byte) (*cluster.NamespacePolicy, *ac
 			return nil, nil, invalid
 		}
 		seen[t.ID] = true
-		// Include credentials, ACLs and limits, excluding cell-wide revision
+		// Include credentials, ACLs and limits, excluding the policy revision
 		// and inventory order. Only the digest goes into the Raft command.
 		body, err := json.Marshal(t)
 		if err != nil {
@@ -239,7 +242,7 @@ func (m *controlServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var doc controlPolicy
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
-	if d.Decode(&doc) != nil || d.Decode(new(any)) != io.EOF || doc.Cell != m.cell || doc.Region == "" || doc.Revision < 1 {
+	if d.Decode(&doc) != nil || d.Decode(new(any)) != io.EOF || doc.Region == "" || doc.Revision < 1 {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -266,10 +269,5 @@ func (m *controlServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(struct {
-		Name, Cell string
-		Revision   int64
-		Metered    bool
-		Usage      []usageReport
-	}{m.node.Name(), p.Cell, p.Revision, true, reports})
+	_ = json.NewEncoder(w).Encode(controlReceipt{Name: m.node.Name(), Revision: p.Revision, Metered: true, Usage: reports})
 }

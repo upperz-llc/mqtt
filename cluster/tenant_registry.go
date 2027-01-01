@@ -24,6 +24,11 @@ const (
 	cmdPolicy
 )
 
+// managedControllerScope is the fixed internal namespace scope for the single
+// managed controller. Policy commands are scoped to this ID, so the protocol
+// carries no deployment identity.
+const managedControllerScope = "managed-controller"
+
 type tenantStatus struct {
 	Scope     mqtt.NamespaceScope  `json:"scope"`
 	Limits    mqtt.NamespaceLimits `json:"limits"`
@@ -108,7 +113,7 @@ func (f *tenantFSM) Apply(l *raft.Log) any {
 	op, b := cmd[0], cmd[1:]
 	if op == cmdPolicy {
 		var p NamespacePolicy
-		if json.Unmarshal(b, &p) != nil || scope.ID != p.Cell || scope.Generation != uint64(p.Revision) {
+		if json.Unmarshal(b, &p) != nil || scope.ID != managedControllerScope || scope.Generation != uint64(p.Revision) {
 			return ErrMalformedFrame
 		}
 		return f.applyPolicy(p)

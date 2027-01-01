@@ -12,9 +12,8 @@ import (
 )
 
 // PolicyStamp binds local credentials and authorization to a committed revision.
-// Only the digest and namespace metadata are replicated, never credentials.
+// Only the revision and digest are replicated, never credentials.
 type PolicyStamp struct {
-	Cell     string
 	Revision int64
 	Digest   [32]byte
 }
@@ -34,13 +33,13 @@ type NamespacePolicy struct {
 // Called under the FSM lock. Validate the entire inventory before changing any
 // registry. Deletion requires an explicit tombstone, even for an empty policy.
 func (f *tenantFSM) applyPolicy(p NamespacePolicy) any {
-	if p.Cell == "" || p.Revision < 1 || p.Digest == [32]byte{} {
+	if p.Revision < 1 || p.Digest == [32]byte{} {
 		return ErrMalformedFrame
 	}
 	if p.PolicyStamp == f.policy {
 		return true
 	}
-	if p.Revision <= f.policy.Revision || f.policy.Cell != "" && p.Cell != f.policy.Cell || f.policy.Cell == "" && len(f.state) != 0 {
+	if p.Revision <= f.policy.Revision || f.policy.Revision == 0 && len(f.state) != 0 {
 		return ErrNamespaceConflict
 	}
 	seen := make(map[string]bool, len(p.Entries))
@@ -109,12 +108,12 @@ func (c *Cluster) CurrentPolicy() PolicyStamp {
 // PolicyMatches allows an older local view only for an unchanged, active
 // tenant. Read both fences under one lock so a concurrent revocation cannot
 // mix revisions. Legacy commands and restored snapshots lack tenant digests
-// and require an exact cell stamp until the next policy commit.
+// and require an exact policy stamp until the next policy commit.
 func (c *Cluster) PolicyMatches(view PolicyStamp, scope mqtt.NamespaceScope, digest [32]byte) bool {
 	f := c.tenants
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	if view.Revision < 1 || view.Cell != f.policy.Cell {
+	if view.Revision < 1 {
 		return false
 	}
 	t := f.state[scope.ID]
@@ -140,7 +139,7 @@ func (c *Cluster) ApplyPolicy(ctx context.Context, p NamespacePolicy) error {
 		if current == p.PolicyStamp && current.Revision > 0 {
 			return nil
 		}
-		if current.Revision >= p.Revision || current.Cell != "" && current.Cell != p.Cell {
+		if current.Revision >= p.Revision {
 			return ErrNamespaceConflict
 		}
 		if c.raft.State() == raft.Leader {
@@ -148,7 +147,7 @@ func (c *Cluster) ApplyPolicy(ctx context.Context, p NamespacePolicy) error {
 			if err != nil {
 				return err
 			}
-			cmd := appendScope(nil, mqtt.NamespaceScope{ID: p.Cell, Generation: uint64(p.Revision)})
+			cmd := appendScope(nil, mqtt.NamespaceScope{ID: managedControllerScope, Generation: uint64(p.Revision)})
 			future := c.raft.Apply(append(append(cmd, cmdPolicy), b...), c.opts.ClaimTimeout)
 			if err := future.Error(); err != nil {
 				return err

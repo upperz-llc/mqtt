@@ -18,7 +18,7 @@ func TestPolicyMatchesAcrossRevisions(t *testing.T) {
 	c := &Cluster{clusterCore: &clusterCore{tenants: f}}
 	a := PolicyEntry{Scope: alpha, TenantDigest: [32]byte{1}}
 	b := PolicyEntry{Scope: beta, TenantDigest: [32]byte{2}}
-	p := NamespacePolicy{PolicyStamp: PolicyStamp{Cell: "cell", Revision: 1, Digest: [32]byte{1}}}
+	p := NamespacePolicy{PolicyStamp: PolicyStamp{Revision: 1, Digest: [32]byte{1}}}
 	commit := func() {
 		t.Helper()
 		p.Entries = []PolicyEntry{a, b}
@@ -47,9 +47,9 @@ func TestPolicyMatchesAcrossRevisions(t *testing.T) {
 	require.False(t, c.PolicyMatches(old, beta, [32]byte{2}))
 	require.False(t, c.PolicyMatches(old, alpha, [32]byte{}))
 	for _, stamp := range []PolicyStamp{
-		{Cell: "other", Revision: 1, Digest: old.Digest},
-		{Cell: old.Cell, Revision: p.Revision, Digest: old.Digest},
-		{Cell: old.Cell, Revision: p.Revision + 1, Digest: old.Digest},
+		{Revision: 0, Digest: old.Digest},
+		{Revision: p.Revision, Digest: old.Digest},
+		{Revision: p.Revision + 1, Digest: old.Digest},
 	} {
 		require.False(t, c.PolicyMatches(stamp, alpha, a.TenantDigest))
 	}
@@ -62,7 +62,7 @@ func TestPolicyMatchesAcrossRevisions(t *testing.T) {
 	require.False(t, c.PolicyMatches(old, beta, b.TenantDigest))
 	require.True(t, c.PolicyMatches(old, alpha, a.TenantDigest))
 
-	// A v1 snapshot carries only the whole-cell stamp. Never inherit a
+	// A v1 snapshot carries only the policy stamp. Never inherit a
 	// pre-restore fingerprint, even when restoring into an existing FSM.
 	_, changed = f.watchPolicy()
 	snapshot, err := f.Snapshot()
@@ -101,18 +101,22 @@ func TestPolicyMatchesAcrossRevisions(t *testing.T) {
 
 func TestPolicyFencesSurviveSnapshot(t *testing.T) {
 	f := newTenantFSM(nil)
-	apply := func(p NamespacePolicy) any {
+	applyAt := func(scope string, p NamespacePolicy) any {
 		t.Helper()
 		body, err := json.Marshal(p)
 		if err != nil {
 			t.Fatal(err)
 		}
-		cmd := appendScope(nil, mqtt.NamespaceScope{ID: p.Cell, Generation: uint64(p.Revision)})
+		cmd := appendScope(nil, mqtt.NamespaceScope{ID: scope, Generation: uint64(p.Revision)})
 		return f.Apply(&raft.Log{Data: append(append(cmd, cmdPolicy), body...)})
 	}
+	apply := func(p NamespacePolicy) any { return applyAt(managedControllerScope, p) }
 	a := PolicyEntry{Scope: mqtt.NamespaceScope{ID: "org_a", Generation: 7}}
 	b := PolicyEntry{Scope: mqtt.NamespaceScope{ID: "org_b", Generation: 9}}
-	p := NamespacePolicy{PolicyStamp: PolicyStamp{Cell: "cel_test", Revision: 3, Digest: [32]byte{1}}, Entries: []PolicyEntry{a, b}}
+	p := NamespacePolicy{PolicyStamp: PolicyStamp{Revision: 3, Digest: [32]byte{1}}, Entries: []PolicyEntry{a, b}}
+	if applyAt("cel_test", p) != ErrMalformedFrame {
+		t.Fatal("accepted a legacy deployment-scoped policy command")
+	}
 	if apply(p) != true {
 		t.Fatal("first revision")
 	}
@@ -153,6 +157,7 @@ func TestPolicyFencesSurviveSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	require.NotContains(t, string(raw), `"Cell"`)
 	f = newTenantFSM(nil)
 	if err := f.Restore(io.NopCloser(bytes.NewReader(raw))); err != nil {
 		t.Fatal(err)
@@ -173,5 +178,18 @@ func TestPolicyFencesSurviveSnapshot(t *testing.T) {
 	next.Entries[0] = a
 	if apply(next) != ErrNamespaceConflict {
 		t.Fatal("retired a replacement with an old tombstone")
+	}
+}
+
+func TestPolicyRefusesLegacyState(t *testing.T) {
+	f := newTenantFSM(nil)
+	scope := mqtt.NamespaceScope{ID: "legacy", Generation: 1}
+	f.state[scope.ID] = f.record(tenantStatus{Scope: scope})
+	p := NamespacePolicy{
+		PolicyStamp: PolicyStamp{Revision: 1, Digest: [32]byte{1}},
+		Entries:     []PolicyEntry{{Scope: scope, TenantDigest: [32]byte{2}}},
+	}
+	if f.applyPolicy(p) != ErrNamespaceConflict {
+		t.Fatal("managed policy replaced state without a policy stamp")
 	}
 }

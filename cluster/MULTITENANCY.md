@@ -106,7 +106,7 @@ namespaces:
   existingSecret: broker-tenants       # tenants.json
   peerTLSSecret: broker-peer-tls       # ca.crt, tls.crt, tls.key
   valkeySecret: broker-valkey          # url
-  statePrefix: free-cell-us-1
+  statePrefix: free-tier-us-1
 cluster:
   gossipKey:
     existingSecret: broker-gossip      # gossip-key

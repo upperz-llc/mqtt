@@ -17,7 +17,7 @@ import "github.com/upperz-llc/mqtt/v3/hooks/tenant"
 
 // server has a namespace authenticator and the shared cluster coordinator.
 // ctx has a deadline. db, acl, memberIndex and scope come from the host.
-ledger, err := tenant.NewLedger(db, "free-cell-1")
+ledger, err := tenant.NewLedger(db, "free-tier-1")
 if err != nil {
     return err
 }
